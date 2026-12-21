@@ -34,13 +34,10 @@ CREDENTIALS_PATH = os.path.join(APP_DIR, "credentials.json")
 
 def get_calendar_service():
     """
-    Authenticate with Google Calendar.
+    Authenticate with Google Calendar using Streamlit Secrets or local OAuth.
 
-    First run:
-      1. Put your OAuth Desktop App credentials in credentials.json
-      2. Run the Streamlit app
-      3. A browser window will open for Google authorization
-      4. token.json is then saved locally and reused automatically
+    Streamlit Cloud must use a previously authorized token in
+    GOOGLE_TOKEN_JSON. Local development can authorize with credentials.json.
     """
     creds = None
 
@@ -57,42 +54,33 @@ def get_calendar_service():
                 else json.loads(secret_token)
             )
             creds = Credentials.from_authorized_user_info(token_data, SCOPES)
-        except Exception:
-            creds = None
+        except Exception as e:
+            raise RuntimeError(
+                "GOOGLE_TOKEN_JSON is invalid. Add the complete token.json "
+                "contents to Streamlit Secrets."
+            ) from e
 
     if not creds and os.path.exists(TOKEN_PATH):
         try:
             creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
-        except Exception:
-            creds = None
+        except Exception as e:
+            raise RuntimeError(f"Could not read local token.json: {e}") from e
 
     if creds and creds.expired and creds.refresh_token:
         try:
             creds.refresh(Request())
-        except Exception:
-            creds = None
+        except Exception as e:
+            raise RuntimeError(
+                f"Google Calendar token refresh failed: {e}"
+            ) from e
 
     if not creds or not creds.valid:
-        try:
-            secret_credentials = st.secrets.get("GOOGLE_CREDENTIALS_JSON")
-        except Exception:
-            secret_credentials = None
-
-        if secret_credentials and not secret_token:
-            st.error(
-                "Generate token.json locally by completing Google OAuth once, "
-                "then add its complete JSON as GOOGLE_TOKEN_JSON in "
-                "Streamlit Secrets."
+        if not os.path.exists(CREDENTIALS_PATH):
+            raise RuntimeError(
+                "Google Calendar is not authenticated. Add the complete "
+                "token.json contents as GOOGLE_TOKEN_JSON in Streamlit "
+                "Secrets. OAuth client credentials alone are not sufficient."
             )
-            return None
-
-        if not secret_credentials and not os.path.exists(CREDENTIALS_PATH):
-            st.error(
-                "Google Calendar is not authenticated. "
-                "Add GOOGLE_TOKEN_JSON to Streamlit Secrets, or run locally "
-                "with credentials.json first."
-            )
-            return None
 
         try:
             flow = InstalledAppFlow.from_client_secrets_file(
@@ -105,14 +93,14 @@ def get_calendar_service():
                 token.write(creds.to_json())
 
         except Exception as e:
-            st.error(f"Google Calendar OAuth failed: {e}")
-            return None
+            raise RuntimeError(f"Google Calendar OAuth failed: {e}") from e
 
     try:
         return build("calendar", "v3", credentials=creds)
     except Exception as e:
-        st.error(f"Failed to create Google Calendar service: {e}")
-        return None
+        raise RuntimeError(
+            f"Failed to create Google Calendar service: {e}"
+        ) from e
 
 
 # ============================================================
@@ -141,15 +129,8 @@ def get_start_end(date_str: str, time_str: str):
 def check_availability(date_str: str, time_range: str = "all day") -> str:
     """Check existing Google Calendar events for a given date."""
 
-    service = get_calendar_service()
-
-    if not service:
-        return (
-            "ERROR: Google Calendar is not connected. "
-            "Do not claim that the event was booked."
-        )
-
     try:
+        service = get_calendar_service()
         start_dt = f"{date_str}T00:00:00+05:30"
         end_dt = f"{date_str}T23:59:59+05:30"
 
@@ -190,7 +171,10 @@ def check_availability(date_str: str, time_range: str = "all day") -> str:
         )
 
     except Exception as e:
-        return f"Google Calendar query failed: {e}"
+        return (
+            f"Google Calendar query failed: {e} "
+            "Do not claim that the event was booked."
+        )
 
 
 # ============================================================
@@ -213,14 +197,6 @@ def book_calendar(
     in the recipient's calendar based on their calendar settings.
     """
 
-    service = get_calendar_service()
-
-    if not service:
-        return (
-            "BOOKING FAILED: Google Calendar is not connected. "
-            "The event was NOT saved."
-        )
-
     # --------------------------------------------------------
     # AUTO-GENERATE TITLE
     # --------------------------------------------------------
@@ -237,6 +213,8 @@ def book_calendar(
         title = f"Meeting - {formatted_date} at {time_str}"
 
     try:
+
+        service = get_calendar_service()
 
         # ----------------------------------------------------
         # START / END
@@ -444,14 +422,8 @@ def book_calendar(
 def delete_calendar_event(event_id: str) -> str:
     """Delete an event from the primary Google Calendar."""
 
-    service = get_calendar_service()
-
-    if not service:
-        return (
-            "DELETE FAILED: Google Calendar is not connected."
-        )
-
     try:
+        service = get_calendar_service()
         service.events().delete(
             calendarId="primary",
             eventId=event_id
@@ -651,9 +623,10 @@ def main():
 
         st.info(
             "Google Calendar:\n\n"
-            "Place credentials.json in this project folder. "
-            "On first booking, Google authorization will open "
-            "in your browser and token.json will be saved."
+            "On Streamlit Cloud, add the complete token.json contents "
+            "as GOOGLE_TOKEN_JSON in app Secrets. For local development, "
+            "place credentials.json in the project folder and authorize "
+            "through your browser once."
         )
 
     if "messages" not in st.session_state:
