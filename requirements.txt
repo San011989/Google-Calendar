@@ -1,4 +1,5 @@
 streamlit>=1.30.0
+python-dotenv
 langgraph>=0.0.20
 langchain-openai>=0.0.5
 langchain-core>=0.1.20
