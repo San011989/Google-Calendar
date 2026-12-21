@@ -1,6 +1,7 @@
 import os
 import datetime
 import uuid
+import json
 from typing import Annotated, TypedDict, List
 
 import streamlit as st
@@ -22,6 +23,9 @@ load_dotenv()
 
 USER_TIMEZONE = "Asia/Kolkata"
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+TOKEN_PATH = os.path.join(APP_DIR, "token.json")
+CREDENTIALS_PATH = os.path.join(APP_DIR, "credentials.json")
 
 
 # ============================================================
@@ -40,37 +44,64 @@ def get_calendar_service():
     """
     creds = None
 
-    if os.path.exists("token.json"):
+    try:
+        secret_token = st.secrets.get("GOOGLE_TOKEN_JSON")
+    except Exception:
+        secret_token = None
+
+    if secret_token:
         try:
-            creds = Credentials.from_authorized_user_file("token.json", SCOPES)
+            token_data = (
+                secret_token
+                if isinstance(secret_token, dict)
+                else json.loads(secret_token)
+            )
+            creds = Credentials.from_authorized_user_info(token_data, SCOPES)
+        except Exception:
+            creds = None
+
+    if not creds and os.path.exists(TOKEN_PATH):
+        try:
+            creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
         except Exception:
             creds = None
 
     if creds and creds.expired and creds.refresh_token:
         try:
             creds.refresh(Request())
-            with open("token.json", "w", encoding="utf-8") as token:
-                token.write(creds.to_json())
         except Exception:
             creds = None
 
     if not creds or not creds.valid:
-        if not os.path.exists("credentials.json"):
+        try:
+            secret_credentials = st.secrets.get("GOOGLE_CREDENTIALS_JSON")
+        except Exception:
+            secret_credentials = None
+
+        if secret_credentials and not secret_token:
+            st.error(
+                "Generate token.json locally by completing Google OAuth once, "
+                "then add its complete JSON as GOOGLE_TOKEN_JSON in "
+                "Streamlit Secrets."
+            )
+            return None
+
+        if not secret_credentials and not os.path.exists(CREDENTIALS_PATH):
             st.error(
                 "Google Calendar is not authenticated. "
-                "Please place your Google OAuth Desktop App file as "
-                "'credentials.json' in the project folder."
+                "Add GOOGLE_TOKEN_JSON to Streamlit Secrets, or run locally "
+                "with credentials.json first."
             )
             return None
 
         try:
             flow = InstalledAppFlow.from_client_secrets_file(
-                "credentials.json",
+                CREDENTIALS_PATH,
                 SCOPES
             )
             creds = flow.run_local_server(port=0)
 
-            with open("token.json", "w", encoding="utf-8") as token:
+            with open(TOKEN_PATH, "w", encoding="utf-8") as token:
                 token.write(creds.to_json())
 
         except Exception as e:
@@ -462,6 +493,15 @@ def build_agent():
     )
 
     if not api_key:
+        try:
+            api_key = st.secrets.get("OPENAI_API_KEY")
+        except Exception:
+            api_key = None
+
+    if api_key:
+        api_key = api_key.strip()
+
+    if not api_key:
         return None
 
     llm = ChatOpenAI(
@@ -588,6 +628,12 @@ def main():
 
         env_key = os.getenv("OPENAI_API_KEY", "")
 
+        if not env_key:
+            try:
+                env_key = st.secrets.get("OPENAI_API_KEY", "")
+            except Exception:
+                env_key = ""
+
         if env_key:
             st.session_state.openai_api_key = env_key
             st.success("OpenAI API key loaded")
@@ -666,7 +712,8 @@ def main():
                     st.markdown(final_message.content)
 
             except Exception as e:
-                st.error(f"Agent error: {e}")
+                st.error("The calendar agent stopped before it could finish.")
+                st.exception(e)
 
 
 if __name__ == "__main__":
